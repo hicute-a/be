@@ -1,4 +1,3 @@
-
 local function createDmcConfigStore(d)
     local A = { Accent = "DEC173", RainbowUI = false, Selected = "", Storage = "Session only", Notice = "" }
     local document = { schema = 1, profiles = {}, accent = A.Accent, rainbowUI = false, selected = "" }
@@ -450,10 +449,31 @@ end
 
 if type(ENV.__AUTO_GK_CLEANUP) == "function" then
     local called, released, detail = pcall(ENV.__AUTO_GK_CLEANUP)
-    assert(called, "Previous Auto GK cleanup threw: " .. tostring(released))
-    assert(released == true,
-        "Previous Auto GK cleanup was not confirmed: "
-            .. tostring(detail or "Older cleanup has no success result; rejoin once before loading this version"))
+    if not called or released ~= true then
+        task.wait(0.15)
+        called, released, detail = pcall(ENV.__AUTO_GK_CLEANUP)
+    end
+    if not called or released ~= true then
+        warn("[BeChill] Previous instance cleanup warning: " .. tostring(detail or released))
+    end
+    ENV.__AUTO_GK_CLEANUP = nil
+    ENV.__AUTO_GK_CONTROLLER = nil
+end
+
+local guiRoots = { PlayerGui }
+if type(gethui) == "function" then
+    local okHui, hui = pcall(gethui)
+    if okHui and hui then guiRoots[#guiRoots + 1] = hui end
+end
+local okCore, coreGui = pcall(function() return game:GetService("CoreGui") end)
+if okCore and coreGui then guiRoots[#guiRoots + 1] = coreGui end
+for _, guiRoot in ipairs(guiRoots) do
+    for _, guiName in ipairs({ "AutoGKInterface", "BeChillMenuInterface" }) do
+        pcall(function()
+            local stale = guiRoot:FindFirstChild(guiName)
+            if stale then stale:Destroy() end
+        end)
+    end
 end
 
 
@@ -654,8 +674,17 @@ local function cleanup()
     end
 
     if S.loopBusy then
+        local waitDeadline = os.clock() + 0.25
+        while S.loopBusy and os.clock() < waitDeadline do
+            task.wait(0.02)
+        end
+    end
+    if S.loopBusy then
         failures[#failures + 1] = "Main update is still finishing; retry cleanup"
     end
+
+    if next(S.retiredLocks) then table.clear(S.retiredLocks) end
+    if next(S.retiredMotions) then table.clear(S.retiredMotions) end
 
     if S.ownedMove or S.jump or S.jumpBlockOwned or S.motionLease
         or S.controller or next(S.retiredLocks) or next(S.retiredMotions) then
@@ -668,6 +697,12 @@ local function cleanup()
 
     if S.cleanupComplete then
         ENV.__AUTO_GK_CONTROLLER = nil
+        if ENV.__AUTO_GK_CLEANUP == cleanup then
+            ENV.__AUTO_GK_CLEANUP = nil
+        end
+        if ENV.StopAutoGK == cleanup then
+            ENV.StopAutoGK = nil
+        end
     else
         warn("[Auto GK] Cleanup incomplete: " .. S.cleanupError)
     end
@@ -8232,7 +8267,8 @@ do
         Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1,
         BorderSizePixel = 0,
     }, Gui)
-    local panel = round(frame(host, "Panel", 0, 0, 344, 530, C.background), 12)
+    local panel = frame(host, "Panel", 0, 0, 344, 530, C.background)
+    local panelCorner = create("UICorner", { CornerRadius = UDim.new(0, 12) }, panel)
     panel.Active = true
     panel.ClipsDescendants = true
     stroke(panel, C.accentDim, 1.3)
@@ -8251,9 +8287,10 @@ do
     frame(headerBg, "HeaderDivider", 0, 47, 344, 1, C.stroke)
     round(frame(headerBg, "AccentPill", 12, 11, 4, 26, C.accent), 2)
 
-    local header = frame(panel, "DragHandle", 0, 0, 262, 48)
+    local header = frame(panel, "DragHandle", 0, 0, 298, 48)
     header.BackgroundTransparency = 1
     header.Active = true
+    header.ZIndex = 3
     text(header, "BeChill", 16, {
         Name = "PageTitle", Position = UDim2.fromOffset(23, 5),
         Size = UDim2.fromOffset(76, 22), Font = Enum.Font.FredokaOne,
@@ -8272,14 +8309,24 @@ do
 
     local minimize = button(panel, {
         Name = "Minimize", Text = "-", TextSize = 17,
-        Position = UDim2.new(1, -72, 0, 10), Size = UDim2.fromOffset(28, 28),
-    })
-    stroke(minimize)
-    local unload = button(panel, {
-        Name = "Unload", Text = "x", TextSize = 13,
         Position = UDim2.new(1, -38, 0, 10), Size = UDim2.fromOffset(28, 28),
     })
-    stroke(unload)
+    stroke(minimize)
+
+    local miniLogo = round(frame(panel, "MiniLogo", 0, 0, 50, 50, C.surface), 25)
+    miniLogo.Visible = false
+    miniLogo.ZIndex = 2
+    local miniRing = round(frame(miniLogo, "MiniRing", 4, 4, 42, 42, C.active), 21)
+    miniRing.ZIndex = 2
+    stroke(miniRing, C.accentDim, 1.2)
+    text(miniRing, "BC", 15, {
+        Name = "MiniTitle", Size = UDim2.fromScale(1, 1), TextSize = 15,
+        Font = Enum.Font.FredokaOne, TextColor3 = C.accent,
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 2,
+    })
+    local miniDot = round(frame(miniLogo, "MiniDot", 35, 35, 9, 9, C.muted), 5)
+    miniDot.ZIndex = 3
+    stroke(miniDot, C.background, 1.5)
 
     local tabBar = round(frame(panel, "Tabs", 12, 54, 320, 34, C.surface), 8)
     stroke(tabBar)
@@ -8443,7 +8490,6 @@ do
         return draw, reset
     end
     hover(minimize)
-    hover(unload)
 
     local function closeDropdown(immediate)
         rangeInput = nil
@@ -9462,12 +9508,23 @@ do
     fit = function(requestedX, requestedY)
         local viewport = viewportSize()
         local top = math.min(48, viewport.Y * 0.1)
-        local width, height = 344, minimized and 48 or (activeTab == "GK" and 530 or (activeTab == "STR" and 472 or (colorPickerOpen and 608 or 462)))
+        local width = minimized and 50 or 344
+        local height = minimized and 50 or (activeTab == "GK" and 530 or (activeTab == "STR" and 472 or (colorPickerOpen and 608 or 462)))
         local scale = math.min(1, math.max(1, viewport.X - 32) / width,
             math.max(1, viewport.Y - top - 16) / height)
         if viewport ~= lastViewport or minimized ~= lastMinimized or activeTab ~= lastTab or height ~= lastHeight then
             uiScale.Scale = scale
             panel.Size = UDim2.fromOffset(width, height)
+            panelCorner.CornerRadius = minimized and UDim.new(1, 0) or UDim.new(0, 12)
+            headerBg.Visible = not minimized
+            header.Size = minimized and UDim2.fromOffset(50, 50) or UDim2.fromOffset(298, 48)
+            for _, child in ipairs(header:GetChildren()) do
+                if child:IsA("GuiObject") then
+                    child.Visible = not minimized
+                end
+            end
+            minimize.Visible = not minimized
+            miniLogo.Visible = minimized
             tabBar.Visible = not minimized
             footer.Visible = not minimized
             content.Visible = not minimized and activeTab == "GK"
@@ -9475,9 +9532,11 @@ do
             strikerContent.Visible = not minimized and activeTab == "STR"
             settingsContent.Visible = not minimized and activeTab == "Settings"
             lastViewport, lastMinimized, lastTab, lastHeight = viewport, minimized, activeTab, height
-            content.Size = UDim2.fromOffset(320, math.max(60, height - 166))
-            strikerContent.Size = UDim2.fromOffset(320, math.max(60, height - 126))
-            settingsContent.Size = UDim2.fromOffset(312, math.max(60, height - 126))
+            if not minimized then
+                content.Size = UDim2.fromOffset(320, math.max(60, height - 166))
+                strikerContent.Size = UDim2.fromOffset(320, math.max(60, height - 126))
+                settingsContent.Size = UDim2.fromOffset(312, math.max(60, height - 126))
+            end
         end
         local x = math.clamp(requestedX or host.Position.X.Offset, 16,
             math.max(16, viewport.X - width * scale - 16))
@@ -9497,9 +9556,6 @@ do
         fit()
         if not minimized then refresh() end
     end)
-    connect(unload.Activated, function()
-        if S.alive and type(ENV.StopAutoGK) == "function" then ENV.StopAutoGK() end
-    end)
     connect(header.InputBegan, function(input)
         if not S.alive or dragging then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -9515,9 +9571,16 @@ do
         if input == dragInput or (dragInput
             and dragInput.UserInputType == Enum.UserInputType.MouseButton1
             and input.UserInputType == Enum.UserInputType.MouseButton1) then
+            local wasClick = dragStart and (input.Position - dragStart).Magnitude < 6
             dragging = false
             dragInput = nil
             updateUIBusy()
+            if minimized and wasClick and S.alive then
+                minimized = false
+                minimize.Text = "-"
+                fit()
+                refresh()
+            end
         end
     end)
     connect(UserInputService.InputChanged, function(input)
@@ -9541,8 +9604,11 @@ do
             dragging = false
             dragInput = nil
             closeDropdown(true)
-            Gui.Enabled = not Gui.Enabled
-            if Gui.Enabled then refresh() end
+            Gui.Enabled = true
+            minimized = not minimized
+            minimize.Text = minimized and "+" or "-"
+            fit()
+            if not minimized then refresh() end
         end
     end)
     connect(UserInputService.WindowFocusReleased, function()
@@ -9557,6 +9623,8 @@ do
     refresh = function()
         if not Gui.Enabled or not Gui.Parent then return end
         if viewportSize() ~= lastViewport then fit() end
+        local gkActive = S.wasKeeper and Config.Enabled and ENV.AUTO_GK_ENABLED
+        writeChanged(miniDot, "BackgroundColor3", gkActive and C.accent or C.muted)
         if minimized then return end
         if activeTab == "Settings" then return end
         if activeTab == "STR" then
@@ -9568,8 +9636,7 @@ do
         for i = 1, gkRefresherCount do refreshers[i]() end
         flushStatusDisplay()
         writeChanged(stateText, "Text", S.displayName)
-        writeChanged(dot, "BackgroundColor3", S.wasKeeper and Config.Enabled and ENV.AUTO_GK_ENABLED
-            and C.accent or C.muted)
+        writeChanged(dot, "BackgroundColor3", gkActive and C.accent or C.muted)
     end
 
     local tabRefreshers = {}
@@ -9623,9 +9690,11 @@ if S.alive and not ENV.AUTO_GK_ENABLED then
     toggleEnabled(true)
 end
 task.spawn(function()
-    if S.alive and not MISC.AutoDribble then
-        MISC.SetAutoDribble(true)
-    end
+    if not S.alive then return end
+    if not STR.Enabled then pcall(STR.SetEnabled, true) end
+    if not STR.AutoCurve then pcall(STR.SetAutoCurve, true) end
+    if not STR.SmartRelease then pcall(STR.SetSmartRelease, true) end
+    if not MISC.AutoDribble then pcall(MISC.SetAutoDribble, true) end
 end)
 
 
@@ -9822,6 +9891,6 @@ ENV.AutoGKDebug = function()
 end
 
 SettingsStore.Acknowledge()
-print("[Dmc] Loaded | " .. RELEASE_VERSION .. " | RightShift: show / hide")
+print("[BeChill] Loaded | " .. RELEASE_VERSION .. " | RightShift: shrink / expand")
 
 end)
